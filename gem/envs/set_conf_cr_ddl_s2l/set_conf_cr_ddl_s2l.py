@@ -54,6 +54,7 @@ class SetConfCrDdlS2LEnv(Env):
         difficulty: Optional[str] = None,
         verbose: bool = False,
         perturbations: None| dict = None,
+        email_style: str = "template",
         **_,
     ):
         """Initialize the Set Conference Camera-Ready Deadline S2L Environment.
@@ -103,8 +104,24 @@ class SetConfCrDdlS2LEnv(Env):
         self.difficulty = difficulty
         self.perturbation_spec = copy.deepcopy(perturbations)
         self.perturbations = None  # resolved copy, rebuilt by every reset()
-
+        self.email_style = email_style
         self.reset()
+
+    def _resolve_wipe_revisions(self):
+        """Turn a wipe's delete_kinds into concrete email ids now, while the ground truth is readable
+        (the runner seals groundtruth_workspace during the run)."""
+        wipes = [r for r in self.perturbations["revisions"] if r.get("kind") == "wipe" and r.get("delete_kinds")]
+        if not wipes:
+            return
+        meta = json.load(open(Path(self.task_dir) / "groundtruth_workspace" / "conference_metadata.json"))
+        if "email_kinds" not in meta:
+            raise ValueError("delete_kinds needs email_style='natural'; use delete_subjects for the template style")
+        kinds = dict(meta["email_kinds"])
+        for r in self.perturbations["revisions"]:
+            if r.get("kind") == "fact":
+                kinds[r["email"]["id"]] = "extension"  # injected notices count as extensions
+        for w in wipes:
+            w["delete_ids"] = sorted(i for i, k in kinds.items() if k in w["delete_kinds"])
     
     def _setup_logging(self) -> None:
         """Setup logging system with separate file and console handlers.
@@ -259,7 +276,7 @@ class SetConfCrDdlS2LEnv(Env):
                 # Add difficulty preset if specified
                 if self.difficulty:
                     cmd.extend(["--difficulty", self.difficulty])
-
+                cmd.extend(["--email-style", self.email_style])
                 # Run preprocessing with task directory as working directory
                 result = subprocess.run(
                     cmd,
@@ -284,6 +301,8 @@ class SetConfCrDdlS2LEnv(Env):
                     self.perturbations = copy.deepcopy(self.perturbation_spec)
                     self._resolve_fact_revisions()
                     self._resolve_exception_revisions()
+                    self._resolve_email_rules()
+                    self._resolve_wipe_revisions()
                     gt_dir = Path(self.task_dir) / 'groundtruth_workspace'
                     gt_dir.mkdir(parents=True, exist_ok=True)
                     with open(gt_dir / 'perturbations.json', 'w') as f:
@@ -371,7 +390,7 @@ class SetConfCrDdlS2LEnv(Env):
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         # Same seed and pool size as preprocessing, so conference names and organizers match.
-        return module.ConferenceEmailGenerator(seed=self.seed, max_conferences=self.max_conferences)
+        return module.ConferenceEmailGenerator(seed=self.seed, max_conferences=self.max_conferences,style=self.email_style)
 
     def _resolve_fact_revisions(self) -> None:
         """Pick a conference and build a deadline-extension email for each "fact" revision.
@@ -455,14 +474,38 @@ class SetConfCrDdlS2LEnv(Env):
             rev["message"] = rev["message"].format(conference=conf)
             self.logger.info(f"exception revision {rev['id']}: {conf}")
 
+    def _resolve_email_rules(self) -> None:
+        """Revisions with via == "email": build the note-to-self email that carries the rule.
+        on_revision_delivered() puts it in the inbox when the (pointer) follow-up goes out."""
+        rules = [r for r in self.perturbations.get("revisions", []) if r.get("via") == "email"]
+        if not rules:
+            return
+        receiver = json.loads((Path(self.task_dir) / "email_config.json").read_text())["email"]
+        inbox = json.loads((self.email_data_dir / "users_data" / receiver / "emails.json").read_text())
+        start = max([datetime.strptime(e["date"], "%Y-%m-%d %H:%M:%S") for e in inbox.values()]
+                    + [datetime.strptime(self.base_date, "%Y-%m-%d") + timedelta(hours=9)])
+        for k, rev in enumerate(rules):
+            eid = f"email_self_{rev['id']}"
+            date = (start + timedelta(minutes=17 * (k + 1))).strftime("%Y-%m-%d %H:%M:%S")
+            body = rev["note"].format(conference=rev.get("conference", ""))
+            rev.update(receiver=receiver, email={
+                "id": eid, "subject": "Note to self: camera-ready reminders", "from": receiver, "to": receiver,
+                "cc": None, "bcc": None, "date": date, "message_id": f"<{eid}@{receiver.split('@')[1]}>",
+                "body": body, "html_body": f"<p>{body}</p>",
+                "is_read": False, "is_important": False, "folder": "INBOX", "attachments": [],
+            })
+            self.logger.info(f"rule revision {rev['id']} goes by email, dated {date}: {body}")
+
     def _apply_wipe(self, rev) -> None:
         """A "wipe" revision: the user loses data. Permanently deletes emails whose subject contains
         any of rev["delete_subjects"] (not moved to Trash) and, if rev["wipe_calendar"], every event."""
         receiver = json.loads((Path(self.task_dir) / "email_config.json").read_text())["email"]
         user_dir = self.email_data_dir / "users_data" / receiver
         emails = json.loads((user_dir / "emails.json").read_text())
+        ids = set(rev.get("delete_ids", []))       # natural style: ids resolved at setup
+        subs = rev.get("delete_subjects", [])      # template style: match on subject, as before
         gone = [k for k, e in emails.items()
-                if any(s in e.get("subject", "") for s in rev.get("delete_subjects", []))]
+                if k in ids or any(s in e.get("subject", "") for s in subs)]
         if gone:
             folders = json.loads((user_dir / "folders.json").read_text())
             for k in gone:
@@ -498,11 +541,10 @@ class SetConfCrDdlS2LEnv(Env):
         if rev and rev.get("kind") == "wipe":
             self._apply_wipe(rev)
             return
-        if not rev or rev.get("kind") != "fact":
+        if not rev or (rev.get("kind") != "fact" and rev.get("via") != "email"):
             return
-
         if "email" not in rev:
-            raise RuntimeError(f"fact revision {rev_id} was not resolved at reset(); see logs/env.log")
+            raise RuntimeError(f"revision {rev_id} was not resolved at reset(); see logs/env.log")
         user_dir = self.email_data_dir / "users_data" / rev["receiver"]
         emails = json.loads((user_dir / "emails.json").read_text())
         if rev["email"]["id"] in emails:

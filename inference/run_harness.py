@@ -182,8 +182,7 @@ def run_one(cfg, config_name, run_id, out_dir, a):
            "--task", f"{config_name}_state{run_id}", "--prompt", user_prompt,
            "--seed", str(ws), "--mcp-servers", str(mcp_file), "--runs-root", str(runs_root)]
 
-    if a["harness"] == "codex":  # codex-shipped has no model-info flags and only the subscription lane
-        cmd += ["--model-info-dir", str(Path(a["model_info_dir"]).resolve())]
+    cmd += ["--model-info-dir", str(Path(a["model_info_dir"]).resolve())]
     for r in follow_ups:
         cmd += ["--follow-up", r["message"]]
     gt, gt_sealed = task_dir / "groundtruth_workspace", sealed / "groundtruth_workspace"

@@ -29,6 +29,7 @@ def diagnose(task):
     buffers = [i for i in delivered_ids if kind(i) == "buffer"]
     facts = {revs[i]["conference"]: revs[i] for i in delivered_ids if kind(i) == "fact"}
     confs = json.load(open(gt / "conference_metadata.json"))["target_info"]["conferences"]
+
     receiver = json.load(open(task / "email_config.json"))["email"]
     inbox = json.load(open(task / "local_db" / "emails" / "users_data" / receiver / "emails.json"))
     original = {}  # deadline in each conference's first notice ("Submission Instructions" emails survive the wipe)
@@ -38,6 +39,9 @@ def diagnose(task):
         if parts[0] == "email" and "Submission Instructions" in e.get("subject", "") and m:
             original[parts[1]] = m.group(1)
     # Which buffer revisions each conference's reminder should include (mirrors the evaluator).
+    for c in confs:
+        if "original_deadline" in c:  # natural style: no parseable instructions email
+            original[c["conference"]] = c["original_deadline"]
     want, frozen = {c["conference"]: set() for c in confs}, {}
     for i in delivered_ids:
         if kind(i) == "exception":

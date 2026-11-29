@@ -9,12 +9,14 @@ import json
 import sys
 from collections import defaultdict
 from pathlib import Path
+import re
 
 from diag import diagnose
 
 rows = defaultdict(list)
 for run in map(Path, sys.argv[1:]):
-    harness = run.name.split("_")[1].removeprefix("ours-")  # inf_ours-<harness>_<config>_...
+    cw = re.search(r"_CW(\d+)", run.name)
+    harness = run.name.split("_")[1].removeprefix("ours-") + (f"@{int(cw.group(1)) // 1000}k" if cw else "")
     for state in sorted(run.glob("tasks/*/state*")):
         f = state / "eval.json"
         if not f.exists():

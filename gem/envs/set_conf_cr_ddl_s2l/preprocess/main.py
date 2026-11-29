@@ -312,7 +312,8 @@ def generate_conference_emails(task_root: Path,
                               base_date: str = '2025-09-15',
                               deadline_offset: int = 15,
                               seed: int = 42,
-                              receiver_email: str = 'rkelly27@mcp.com') -> bool:
+                              receiver_email: str = 'rkelly27@mcp.com',
+                              email_style: str = 'template') -> bool:
     """Generate conference emails"""
     print("\nStep 0: Generating conference emails...")
     print("=" * 60)
@@ -338,7 +339,8 @@ def generate_conference_emails(task_root: Path,
             "--base-date", base_date,
             "--deadline-offset", str(deadline_offset),
             "--receiver-email", receiver_email,
-            "--output-dir", str(task_root)
+            "--output-dir", str(task_root),
+            "--email-style", str(email_style)
         ]
         
         if enable_reminders:
@@ -412,7 +414,7 @@ if __name__=="__main__":
                        help="Days from base date to deadline (default: 15)")
     parser.add_argument("--seed", type=int, default=42,
                        help="Random seed (default: 42)")
-
+    parser.add_argument("--email-style", choices=["template", "natural"], default="template")
     # Difficulty presets
     parser.add_argument("--difficulty", choices=['easy', 'medium', 'hard', 'expert'],
                        help="Difficulty preset (overrides other parameters)")
@@ -484,7 +486,8 @@ if __name__=="__main__":
             base_date=args.base_date,
             deadline_offset=args.deadline_offset,
             seed=args.seed,
-            receiver_email=receiver_email
+            receiver_email=receiver_email,
+            email_style=args.email_style
         ):
             print("Email generation failed, terminating preprocessing")
             sys.exit(1)

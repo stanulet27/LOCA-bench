@@ -12,7 +12,32 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import List, Dict
 from argparse import ArgumentParser, RawDescriptionHelpFormatter
+from datetime import datetime, timedelta, timezone
 
+# ---- natural wording (email_style="natural") ----------------------------------------------------
+# Wording choices use a per-email RNG, never the global `random`, so the global stream (and with it
+# conferences, tracks, deadlines, extensions and email ids) is identical to the template style.
+NUMBER_WORDS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 10: "ten", 14: "fourteen"}
+N_FORMS = 5
+
+
+def _day(d):
+    return f"{d:%B} {d.day}, {d.year}"  # December 2, 2025
+
+
+def _when(deadline_iso, form):
+    """One instant (23:59 AoE) written in one of N_FORMS plain-English forms."""
+    aoe = datetime.fromisoformat(deadline_iso)
+    assert (aoe.hour, aoe.minute, aoe.utcoffset()) == (23, 59, timedelta(hours=-12)), deadline_iso
+    utc = aoe.astimezone(timezone.utc)
+    bj = aoe.astimezone(timezone(timedelta(hours=8)))
+    return [
+        f"{_day(aoe)}, 23:59 AoE (UTC-12)",
+        f"{aoe:%A}, {aoe.day} {aoe:%B} {aoe.year}, end of day Anywhere on Earth",
+        f"{utc:%H:%M} UTC on {_day(utc)}",
+        f"{bj:%H:%M} Beijing time (UTC+8) on {_day(bj)}",
+        f"{aoe:%b} {aoe.day} (23:59 AoE)",
+    ][form]
 
 class ConferenceEmailGenerator:
     """Conference Email Generator"""
@@ -136,9 +161,10 @@ class ConferenceEmailGenerator:
         'Forum', 'Colloquium', 'Meeting', 'Convention'
     ]
     
-    def __init__(self, seed: int = 42, max_conferences: int = 200):
+    def __init__(self, seed: int = 42, max_conferences: int = 200, style:str = 'template'):
         random.seed(seed)
         self.seed = seed
+        self.style = style
         self.max_conferences = max_conferences
         self.CONFERENCES = self._generate_conferences()
     
@@ -190,6 +216,57 @@ class ConferenceEmailGenerator:
         # Use AoE timezone (UTC-12)
         return f"{deadline.strftime('%Y-%m-%d')}T23:59:00-12:00"
     
+    def _natural_camera_ready(self, conf, track, deadline, email_date, kind, old_deadline=None):
+        """Subject and body of one camera-ready email in natural style."""
+        rng = random.Random(f"{self.seed}|{conf['acronym']}|{track}|{kind}|{deadline}|{email_date}")
+        acr, name, form = conf['acronym'], conf['full_name'], rng.randrange(N_FORMS)
+        dl = datetime.fromisoformat(deadline)
+        sign = f"Best regards,\n{name} ({acr}) Organizing Committee\n{conf['organizer']}\n{conf['website']}"
+        if kind == "extension":
+            k = (dl - datetime.fromisoformat(old_deadline)).days
+            news = rng.choices([
+                f"we have moved the final-version deadline for {track} papers from {_when(old_deadline, form)} "
+                f"to {_when(deadline, form)}.",
+                f"we are giving all {track} authors {NUMBER_WORDS.get(k, k)} extra days to prepare their final versions.",
+                f"the upload portal for {track} final versions will now stay open until {_when(deadline, form)}.",
+            ], weights=[3, 4, 3])[0]
+            subject = rng.choice([f"{acr} {track}: more time for final versions",
+                                  f"Update on the {acr} final-version timeline",
+                                  f"[{acr}] Schedule change for {track} papers"])
+            body = f"Dear Author,\n\nA quick update from {name}: {news}\n\nThank you for your patience.\n\n{sign}\n"
+        elif kind == "reminder":
+            subject = rng.choice([f"{acr}: final version due soon", f"Friendly nudge from the {acr} {track} chairs",
+                                  f"[{acr}] Don't forget your final manuscript"])
+            body = (f"Dear Author,\n\nJust a reminder that the final version of your {track} paper for {acr} is due "
+                    f"{_when(deadline, form)}. If you have already uploaded it, please ignore this message.\n\n{sign}\n")
+        else:  # instructions
+            subject = rng.choice([f"[{acr}] Your {track} paper: next steps",
+                                  f"{acr} 2025: preparing your final version",
+                                  f"Acceptance follow-up from the {acr} {track} chairs"])
+            opener = rng.choice([
+                f"Congratulations! Your {track} submission to {name} ({acr}) has been accepted.",
+                f"We are happy to let you know that your paper was accepted to the {track} track of {acr} 2025.",
+                f"Thank you for submitting to {name}. Your {track} paper made it in, congratulations!"])
+            others = [t for t in conf['track_types'] if t != track]
+            r = rng.random()
+            if r < 0.3:  # relative to a date stated in the same email
+                n = rng.choice([5, 7, 10, 14])
+                anchor = dl - timedelta(days=n)
+                due = (f"Final (camera-ready) versions are due {NUMBER_WORDS.get(n, n)} days after the program "
+                       f"committee's closing meeting on {_day(anchor)}, at 23:59 AoE.")
+            elif r < 0.6 and others:  # several tracks; only the paper's own track counts
+                rows = [(track, dl)] + [(t, dl + timedelta(days=rng.choice([-5, -3, -2, 2, 3, 6])))
+                                        for t in rng.sample(others, min(2, len(others)))]
+                rng.shuffle(rows)
+                table = "\n".join(f"  {t:<13s}{d:%a} {d:%b} {d.day}" for t, d in rows)
+                due = f"Camera-ready deadlines by track (all at 23:59 AoE):\n{table}"
+            else:
+                due = f"Please upload the final camera-ready version of your paper by {_when(deadline, form)}."
+            reg = dl - timedelta(days=rng.randint(3, 9))
+            body = (f"Dear Author,\n\n{opener}\n\n{due}\n\nAt least one author must register by {_day(reg)} for the "
+                    f"paper to appear in the proceedings. The final version should be a PDF of at most 10 pages and "
+                    f"must include the signed copyright form.\n\n{sign}\n")
+        return subject, body
     def generate_camera_ready_email(self, 
                                     conference_key: str,
                                     track: str,
@@ -200,8 +277,10 @@ class ConferenceEmailGenerator:
                                     old_deadline: str = None) -> Dict:
         """Generate camera-ready email"""
         conf = self.CONFERENCES[conference_key]
-        
-        if is_extension:
+        if self.style == "natural":
+            kind = "extension" if is_extension else "reminder" if is_reminder else "instructions"
+            subject, body = self._natural_camera_ready(conf, track, deadline, email_date, kind, old_deadline)
+        elif is_extension:
             subject = f"[{conf['acronym']} {track}] Camera-Ready Deadline EXTENDED"
             body = f"""Dear Author,
 
@@ -360,7 +439,7 @@ Registration Team
 
         emails = []
         target_conferences_list = []  # Store all target conference information
-
+        kinds = {}  # email_id -> instructions / extension / reminder
         # Select conferences
         all_conf_keys = list(self.CONFERENCES.keys())
         random.shuffle(all_conf_keys)
@@ -390,7 +469,8 @@ Registration Team
                 'deadline': deadline,
                 'full_name': conf['full_name']
             }
-            
+            if self.style != "template":
+                conference_info["original_deadline"] = deadline
             # Email send date (a few days before deadline)
             email_date_dt = base_date - timedelta(days=random.randint(1, 3))
             email_date = email_date_dt.strftime('%Y-%m-%d %H:%M:%S')
@@ -400,7 +480,7 @@ Registration Team
                 conf_key, track, deadline, email_date
             )
             emails.append(email)
-
+            kinds[email['email_id']] = 'instructions'
             # Process extension first (if enabled), so subsequent reminder emails can use the correct deadline
             final_deadline = deadline
             extension_date_dt = None
@@ -415,7 +495,7 @@ Registration Team
                     is_extension=True, old_deadline=old_deadline
                 )
                 emails.append(extension_email)
-
+                kinds[extension_email['email_id']] = 'extension'
                 # Update deadline in conference information
                 conference_info['deadline'] = final_deadline
 
@@ -434,7 +514,7 @@ Registration Team
                     conf_key, track, reminder_deadline, reminder_date, is_reminder=True
                 )
                 emails.append(reminder_email)
-            
+                kinds[reminder_email['email_id']] = 'reminder'
             # Add to target conference list
             target_conferences_list.append(conference_info)
         
@@ -471,7 +551,9 @@ Registration Team
                 'enable_extensions': enable_extensions
             }
         }
-        
+        if self.style != "template":
+            metadata["email_style"] = self.style
+            metadata["email_kinds"] = kinds
         return {
             'emails': emails,
             'metadata': metadata
@@ -496,7 +578,8 @@ def parse_arguments():
                         help='Maximum conference pool size, default: 200')
     parser.add_argument('--seed', type=int, default=42,
                         help='Random seed, default: 42')
-
+    parser.add_argument('--email-style', choices=['template', 'natural'], default='template',
+                        help='How deadline emails are worded; template = LOCA original')
     # Difficulty control
     parser.add_argument('--enable-reminders', action='store_true',
                         help='Enable reminder emails (increases email count)')
@@ -582,7 +665,7 @@ def main():
 
     # Generate emails
     print(f"Initializing conference generator (generating {args.max_conferences} conferences)...")
-    generator = ConferenceEmailGenerator(seed=args.seed, max_conferences=args.max_conferences)
+    generator = ConferenceEmailGenerator(seed=args.seed, max_conferences=args.max_conferences, style=args.email_style)
     print(f"Conference pool generated: {len(generator.CONFERENCES)} conferences")
     result = generator.generate_emails(
         num_target_conferences=args.num_target,

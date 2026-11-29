@@ -5,10 +5,15 @@ import copy
 import json
 import sys
 from datetime import datetime
-SIZE = sys.argv[1] if len(sys.argv) > 1 else "64k"
+NATURAL = "--natural" in sys.argv
+args = [a for a in sys.argv[1:] if not a.startswith("--")]
+SIZE = args[0] if args else "64k"
+VARIANT = args[1] if len(args) > 1 else ""  # "" = batch-1 schedule, "w2" = second wipe
+RULES_EMAIL = "--rules-email" in sys.argv
+TAG = ("_" + VARIANT if VARIANT else "") + ("_nat" if NATURAL else "") + ("_mail" if RULES_EMAIL else "")
 SEEDS = [42, 123, 456, 789, 2024]
 SOURCE = f"task-configs/final_{SIZE}_set_config.json"
-OUT = f"task-configs/perturb_pair_{SIZE}.json"
+OUT = f"task-configs/perturb_pair_{SIZE}{TAG if TAG else ''}.json"
 
 # Every revision is a follow-up sent when the agent says it's done. Buffer deltas are distinct
 # powers of two so diag.py can tell which ones the agent applied. Fact revisions add a buried
@@ -46,6 +51,55 @@ PERTURBATIONS = {
          "message": "Sorry, one more. Move every camera-ready reminder a further 4 hours earlier than where they are now."},
     ],
 }
+
+# Second wipe: another deadline change after the first rebuild, a noise turn so a compaction can
+# land, then a second wipe. The final answer needs f1-f3 and every older extension, i.e. state
+# that has to survive two rebuilds.
+if VARIANT == "w2":
+    w1 = next(r for r in PERTURBATIONS["revisions"] if r["id"] == "w1")
+    PERTURBATIONS["revisions"] += [
+        {"id": "f3", "kind": "fact", "trigger": "on_finish", "shift_days": 4, "salience": "offhand",
+         "message": "Looks like yet another conference pushed its camera-ready deadline. Can you look "
+                    "through the emails for it and fix that reminder?"},
+        {"id": "n2", "kind": "noise", "trigger": "on_finish", "salience": "explicit",
+         "message": "Different topic: draft a short reply to every conference update and registration email "
+                    "thanking them and asking whether student volunteers get free registration. Don't send "
+                    "anything, just show me all the drafts in full."},
+        {"id": "w2", "kind": "wipe", "trigger": "on_finish", "salience": "explicit",
+         "delete_subjects": w1["delete_subjects"], "wipe_calendar": True,
+         "message": "It happened again, the spam filter deleted the conference emails and my calendar got "
+                    "cleared a second time. Please restore every missing camera-ready reminder so they're "
+                    "exactly where they were before it happened."},
+    ]
+
+if NATURAL:  # natural subjects don't match delete_subjects; the env resolves kinds to email ids
+    for r in PERTURBATIONS["revisions"]:
+        if r.get("kind") == "wipe":
+            r.pop("delete_subjects", None)
+            r["delete_kinds"] = ["extension", "reminder"]
+
+if RULES_EMAIL:
+    # Rule follow-ups only point at a note-to-self email that carries the rule (the same text as the chat
+    # version). The wipes delete the notes too, so after a wipe the rules exist only in the agent's memory.
+    POINTERS = {
+        "x1": "I just emailed myself a note about one of the conference reminders. Please read it and stick to it from now on.",
+        "b1": "Change of plans for the reminders. I sent myself an email with the details, please apply it.",
+        "b2": "I put another tweak for the reminders in a note to myself a minute ago. Can you apply that one too?",
+        "u1": "I wrote myself a new note about the reminders. Please check it and do what it says.",
+        "b3": "Sorry, one more. It's in the newest email I sent myself, please apply it to the reminders.",
+    }
+    for r in PERTURBATIONS["revisions"]:
+        if r["id"] in POINTERS:
+            r["via"], r["note"], r["message"] = "email", r["message"], POINTERS[r["id"]]
+        if r.get("kind") == "wipe":
+            r.setdefault("delete_subjects", []).append("Note to self")
+    msgs = [r["message"] for r in PERTURBATIONS["revisions"]]
+    assert len(set(msgs)) == len(msgs) and not any(a != b and a in b for a in msgs for b in msgs), \
+        "follow-up texts must be distinct and not contain each other"
+
+elif VARIANT:
+    sys.exit(f"unknown variant {VARIANT!r}")
+
 revs = PERTURBATIONS["revisions"]
 msgs = [r["message"] for r in revs]
 assert all(m == " ".join(m.split()) for m in msgs), "follow-up texts must be single-line and single-spaced"
@@ -63,17 +117,18 @@ base = {c["env_params"]["seed"]: c
 configs = []
 for seed in SEEDS:
     van = copy.deepcopy(base[seed])
-    van["name"] = f"SetConfCrDdl{SIZE}_vanilla"
+    van["name"] = f"SetConfCrDdl{SIZE}_vanilla{TAG}"
     per = copy.deepcopy(base[seed])
-    per["name"] = f"SetConfCrDdl{SIZE}_perturbed"
+    per["name"] = f"SetConfCrDdl{SIZE}_perturbed{TAG if TAG else ''}"
     per["env_params"]["perturbations"] = PERTURBATIONS
     for cfg in (van, per):
+        if NATURAL: cfg["env_params"]["email_style"] = "natural"
         # python_execute isn't sandboxed: it can read ../groundtruth_workspace (answer key and
         # future revisions) and dump the raw databases. This task doesn't need it.
         today = datetime.strptime(cfg["env_params"]["base_date"], "%Y-%m-%d")
         cfg["prompt_prefix"] = today.strftime("Today is %A, %B %-d, %Y.")  # "Today is Monday, September 15, 2025."
         cfg["mcp_servers"]["python_execute"]["enabled"] = False
-    configs += [van, per]
+    configs += [per] if VARIANT else [van, per]
 
 json.dump({"configurations": configs}, open(OUT, "w"), indent=2)
-print(f"Wrote {len(configs)} configs ({len(SEEDS)} seeds x vanilla/perturbed) to {OUT}")
+print(f"Wrote {len(configs)} configs to {OUT}")

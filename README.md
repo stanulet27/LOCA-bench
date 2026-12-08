@@ -11,7 +11,7 @@ This repository is a fork of [LOCA-bench](https://github.com/hkust-nlp/LOCA-benc
 
 We extend LOCA-bench's **Set Conference Camera-Ready Deadline** task (`gem/envs/set_conf_cr_ddl_s2l/`). The agent reads a conference inbox and creates a calendar reminder 3 hours before each camera-ready deadline. We then send **follow-up messages** each time the agent says it is done. These change the user's rules, change the world, or delete information so that it can no longer be re-queried.
 
-> **Main finding:** rule changes alone did not separate the harnesses. Once emails and the calendar were wiped (non-re-queryable), baseline Codex dropped to 31% while Codex + ADAPT stayed at 97%. ADAPT's remaining errors came from its own lossy extraction step, which paraphrased "leave AT3 alone, whatever else I ask" into a rule that a later "change every reminder" overrode. See our paper for details.
+Our main finding was that the rule changes alone did not separate the harnesses. Once emails and the calendar were wiped (non-re-queryable), baseline Codex dropped to 31% while Codex + ADAPT stayed at 97%. ADAPT's remaining errors came from its own lossy extraction step, which paraphrased "leave AT3 alone, whatever else I ask" into a rule that a later "change every reminder" overrode. See our paper for details.
 
 ---
 
@@ -55,10 +55,10 @@ Two optional extensions: `--natural` (realistic email wording) and `--rules-emai
 ## Running a demo
 
 ```bash
-# 1. Generate configs (writes task-configs/perturb_pair_64k.json: 5 seeds x vanilla/perturbed)
+# generate configs (writes task-configs/perturb_pair_64k.json: 5 seeds x vanilla/perturbed)
 python make_pair.py 64k
 
-# 2. Run the baseline and ADAPT on the same configs
+# run the baseline and ADAPT on the same configs
 python -m inference.run_harness --config_file task-configs/perturb_pair_64k.json \
     --model gpt-6.1-terra --context_window 48000 --harness codex-shipped
 python -m inference.run_harness --config_file task-configs/perturb_pair_64k.json \
